@@ -1,4 +1,4 @@
-
+import sqlite3
 import streamlit as st
 import ollama
 
@@ -30,7 +30,72 @@ Rules:
 - Never invent business statistics.
 - If business data is unavailable, say so.
 - Clearly distinguish facts from assumptions.
+
+CURRENT SYSTEM STATUS:
+
+- Database connection: connected to sample SQLite retail database.
+- Sales data access: Available.
+- Customer data access: Unavailable.
+- AI model: Qwen 2.5 1.5B
+- Runtime: Local Ollama
+
+IMPORTANT:
+- Never claim that you have accessed business data
+  unless the application has actually provided it.
+- Never imply that product names alone are enough
+  to calculate sales performance.
+- When business data is unavailable, clearly explain
+  what data is required.
+- Suggest practical next steps without pretending
+  to have performed an analysis.
+- Distinguish between general business advice
+  and data-backed business insights.
+
+DATA ACCURACY RULES:
+
+1. Only use information provided by the application.
+2. Never invent missing business figures.
+3. Revenue and profit are different metrics.
+4. Never calculate profit without product cost data.
+5. If required data is missing, explicitly say so.
+6. Answer the user's exact question first.
+7. Avoid unnecessary explanations unless requested.
+8. Never present hypothetical figures as actual business data.
 """
+
+def get_sales_context():
+
+    conn = sqlite3.connect("retail.db")
+    cursor = conn.cursor()
+
+    query = """
+    SELECT
+        products.product_name,
+        SUM(sales.quantity) AS total_sold,
+        SUM(sales.quantity * products.price) AS revenue
+    FROM sales
+    JOIN products
+    ON sales.product_id = products.product_id
+    GROUP BY products.product_name
+    ORDER BY revenue DESC
+    """
+
+    cursor.execute(query)
+
+    results = cursor.fetchall()
+
+    conn.close()
+
+    context = "ACTUAL RETAIL SALES DATA:\n"
+
+    for product, quantity, revenue in results:
+        context += (
+            f"Product: {product}, "
+            f"Units sold: {quantity}, "
+            f"Revenue: Rs. {revenue:,.2f}\n"
+        )
+
+    return context
 
 # Initialize conversation
 if "messages" not in st.session_state:
@@ -70,6 +135,88 @@ with st.sidebar:
     st.caption("Model: Qwen 2.5 1.5B")
     st.success("Local AI")
 
+
+def detect_intent(question):
+    if not question:
+        return "general"
+
+    question = question.lower()
+
+    # Keep your existing keyword detection below
+
+    revenue_keywords = [
+        "revenue",
+        "income",
+        "sales value",
+        "money generated"
+    ]
+
+    quantity_keywords = [
+    "quantity",
+    "units sold",
+    "most sold",
+    "highest selling",
+    "products sold",
+    "sold the most units",
+    "highest number of units",
+    "total units",
+    "how many units"
+]
+
+    if any(word in question for word in revenue_keywords):
+        return "revenue"
+
+    elif any(word in question for word in quantity_keywords):
+        return "quantity"
+
+    else:
+        return "general"
+
+
+def get_database_context(intent):
+    conn = sqlite3.connect("retail.db")
+    cursor = conn.cursor()
+
+    if intent == "revenue":
+        query = """
+        SELECT
+            products.product_name,
+            SUM(sales.quantity * products.price) AS total
+        FROM sales
+        JOIN products
+        ON sales.product_id = products.product_id
+        GROUP BY products.product_name
+        ORDER BY total DESC
+        """
+
+    elif intent == "quantity":
+        query = """
+        SELECT
+            products.product_name,
+            SUM(sales.quantity) AS total
+        FROM sales
+        JOIN products
+        ON sales.product_id = products.product_id
+        GROUP BY products.product_name
+        ORDER BY total DESC
+        """
+
+    else:
+        conn.close()
+        return "No specific sales query selected."
+
+    cursor.execute(query)
+    results = cursor.fetchall()
+    conn.close()
+
+    context = "DATABASE RESULTS:\n"
+
+    for product, total in results:
+        context += f"{product}: {total}\n"
+
+    return context
+
+
 if prompt:
 
     st.session_state.messages.append({
@@ -90,21 +237,39 @@ if prompt:
                     "content": SYSTEM_PROMPT
                 }
             ] + st.session_state.messages
+try:
+    intent = detect_intent(prompt)
 
-            response = ollama.chat(
-                model="qwen2.5:1.5b",
-                messages=messages
-            )
+    database_context = get_database_context(intent)    # Prepare conversation history
+    messages = [
+        {
+            "role": "system",
+            "content": SYSTEM_PROMPT 
+            + "\n\n"
+            + database_context
+        }
+    ] + st.session_state.messages
 
-            answer = response["message"]["content"]
+    # Send request to Ollama
+    response = ollama.chat(
+        model="qwen2.5:1.5b",
+        messages=messages,
+        stream=True
+    )
 
-            st.write(answer)
+    # Display streamed response
+    answer = st.write_stream(
+        chunk["message"]["content"]
+        for chunk in response
+    )
 
+    # Save assistant response
     st.session_state.messages.append({
         "role": "assistant",
         "content": answer
     })
 
-if st.button("Clear Conversation"):
-    st.session_state.messages = []
-    st.rerun()
+except Exception as e:
+    st.error("Unable to generate a response.")
+    st.exception(e)
+
