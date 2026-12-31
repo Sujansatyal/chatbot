@@ -229,7 +229,7 @@ if prompt:
 
     with st.chat_message("assistant"):
 
-        with st.spinner("Analyzing your question..."):
+        with st.spinner("Analyzing your question... "):
 
             messages = [
                 {
